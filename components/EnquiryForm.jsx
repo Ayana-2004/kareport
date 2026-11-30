@@ -7,10 +7,9 @@
 // Header, Hero, Features etc. don't need this because they're static markup.
 
 import { useState } from 'react';
+import { TREATMENT_CATEGORIES } from '../lib/enquiry';
 
 const WHATSAPP_NUMBER = '919400028226'; // KarePort's team — India country code + number
-
-const TREATMENT_CATEGORIES = ['Modern medicine and advanced surgery', 'Ayurveda', 'Dentistry', 'Other'];
 
 function isValidEmail(v) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
@@ -76,11 +75,12 @@ export default function EnquiryForm() {
     // client has already moved on to the confirmation screen and WhatsApp
     // above, whether or not this succeeds.
     try {
-      await fetch('/api/enquiry', {
+      const res = await fetch('/api/enquiry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(values),
       });
+      if (!res.ok) console.error('Enquiry notification rejected:', res.status, await res.text());
     } catch (err) {
       console.error('Enquiry notification request failed:', err);
     }

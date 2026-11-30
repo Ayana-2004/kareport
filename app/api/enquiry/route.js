@@ -1,11 +1,17 @@
 import { Resend } from 'resend';
+import { TREATMENT_CATEGORIES } from '../../../lib/enquiry';
 
 // Placeholder-friendly by design: every provider credential below is optional.
 // If a credential is missing, that channel is skipped and the request still
 // succeeds — the form always completes for the client, automation kicks in
 // once real Resend / Meta WhatsApp Cloud API credentials are supplied.
 
-const TREATMENT_CATEGORIES = ['modern medicine and advanced surgery', 'Ayurveda', 'Dentistry', 'Other'];
+// Case-insensitive so a browser still running an older cached bundle (with a
+// differently-cased label) is not rejected. Returns the canonical label.
+function matchCategory(v) {
+  const lower = v.toLowerCase();
+  return TREATMENT_CATEGORIES.find((c) => c.toLowerCase() === lower);
+}
 
 function isValidEmail(v) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
@@ -33,15 +39,21 @@ export async function POST(request) {
   const fullName = String(body.fullName || '').trim();
   const email = String(body.email || '').trim();
   const phone = String(body.phone || '').trim();
-  const treatmentCategory = String(body.treatmentCategory || '').trim();
+  const treatmentCategory = matchCategory(String(body.treatmentCategory || '').trim());
   const comments = String(body.comments || '').trim();
 
   if (
     fullName.length < 2 ||
     !isValidEmail(email) ||
     !isValidPhone(phone) ||
-    !TREATMENT_CATEGORIES.includes(treatmentCategory)
+    !treatmentCategory
   ) {
+    console.error('Enquiry rejected by validation:', {
+      fullNameLength: fullName.length,
+      emailOk: isValidEmail(email),
+      phoneOk: isValidPhone(phone),
+      treatmentCategory: body.treatmentCategory,
+    });
     return Response.json({ ok: false, error: 'Missing or invalid enquiry fields.' }, { status: 400 });
   }
 
@@ -79,7 +91,10 @@ export async function POST(request) {
         ${comments ? `<p><strong>Additional notes:</strong> ${escapeHtml(comments)}</p>` : ''}
       `;
 
-      await Promise.all([
+      // The Resend SDK does not throw on API errors (bad key, unverified
+      // sender, rate limit); it resolves to { data, error }. Check each one,
+      // or failures are silently reported as success.
+      const [notify, confirm] = await Promise.all([
         resend.emails.send({
           from: fromAddress,
           to: doctorEmail,
@@ -107,10 +122,14 @@ export async function POST(request) {
         }),
       ]);
 
-      result.emailSent = true;
+      if (notify.error) console.error('Enquiry desk email failed:', notify.error);
+      if (confirm.error) console.error('Enquiry confirmation email failed:', confirm.error);
+      result.emailSent = !notify.error && !confirm.error;
     } catch (err) {
       console.error('Enquiry email send failed:', err);
     }
+  } else {
+    console.error('RESEND_API_KEY is not set; enquiry emails skipped.');
   }
 
   // --- WhatsApp (Meta Cloud API): automated acknowledgment to client ---
