@@ -37,6 +37,17 @@ tailwind.config.js        → KarePort's colors + fonts as reusable classes
   `text-gold`, `font-display` anywhere
 - WhatsApp number → `WHATSAPP_NUMBER` constant in `EnquiryForm.jsx`
 
+## Enquiry form spam protection
+
+- Honeypot field and phone validation are always on.
+- Cloudflare Turnstile turns on only when both of these are set in the host's
+  environment variables, followed by a redeploy (the site key is baked in at
+  build time):
+  - `NEXT_PUBLIC_TURNSTILE_SITE_KEY`
+  - `TURNSTILE_SECRET_KEY`
+- Get both from the Cloudflare dashboard under Turnstile. Add `kareport.com` and
+  `www.kareport.com` as allowed hostnames.
+
 ## Deploying
 
 Push this to GitHub and import it on vercel.com (Next.js's own platform) —

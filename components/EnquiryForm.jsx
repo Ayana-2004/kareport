@@ -6,17 +6,15 @@
 // building a link after a click), it must opt into the CLIENT with 'use client'.
 // Header, Hero, Features etc. don't need this because they're static markup.
 
-import { useState } from 'react';
-import { TREATMENT_CATEGORIES } from '../lib/enquiry';
+import { useEffect, useRef, useState } from 'react';
+import Script from 'next/script';
+import { TREATMENT_CATEGORIES, HONEYPOT_FIELD, isValidEmail, looksLikePhone } from '../lib/enquiry';
 
 const WHATSAPP_NUMBER = '919400028226'; // KarePort's team — India country code + number
 
-function isValidEmail(v) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-}
-function isValidPhone(v) {
-  return /^[0-9+()\-\s]{7,}$/.test(v);
-}
+// Cloudflare Turnstile bot check. Without the site key the widget isn't
+// loaded at all and the form works as before (the API skips the check too).
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 
 export default function EnquiryForm() {
   const [values, setValues] = useState({
@@ -25,10 +23,48 @@ export default function EnquiryForm() {
     phone: '',
     treatmentCategory: '',
     comments: '',
+    [HONEYPOT_FIELD]: '',
   });
   const [errors, setErrors] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [whatsappHref, setWhatsappHref] = useState('#');
+  const [deliveryFailed, setDeliveryFailed] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const turnstileRef = useRef(null);
+  const turnstileWidgetId = useRef(null);
+
+  // onReady fires on first load and again on remount (e.g. navigating back),
+  // when the script is already cached and onLoad would not fire.
+  function renderTurnstile() {
+    if (!window.turnstile || !turnstileRef.current || turnstileWidgetId.current !== null) return;
+    turnstileWidgetId.current = window.turnstile.render(turnstileRef.current, {
+      sitekey: TURNSTILE_SITE_KEY,
+      // Only shows a challenge when Cloudflare is unsure; most visitors see nothing.
+      appearance: 'interaction-only',
+      callback: (token) => setTurnstileToken(token),
+      'expired-callback': () => setTurnstileToken(''),
+      'error-callback': () => setTurnstileToken(''),
+    });
+  }
+
+  // Full phone validation (same as the API) loads after first paint so its
+  // metadata doesn't weigh down the homepage. Until it arrives, a basic shape
+  // check is used; the API still runs the full check.
+  const phoneValidator = useRef(looksLikePhone);
+  useEffect(() => {
+    import('../lib/phone').then((m) => {
+      phoneValidator.current = m.isValidPhone;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (window.turnstile && turnstileWidgetId.current !== null) {
+        window.turnstile.remove(turnstileWidgetId.current);
+        turnstileWidgetId.current = null;
+      }
+    };
+  }, []);
 
   function handleChange(e) {
     const { name, value } = e.target;
@@ -40,16 +76,18 @@ export default function EnquiryForm() {
 
     const nameOk = values.fullName.trim().length > 1;
     const emailOk = isValidEmail(values.email.trim());
-    const phoneOk = isValidPhone(values.phone.trim());
+    const phoneOk = phoneValidator.current(values.phone.trim());
     const treatmentCategoryOk = values.treatmentCategory.trim().length > 0;
+    const turnstileOk = !TURNSTILE_SITE_KEY || turnstileToken.length > 0;
 
     setErrors({
       fullName: !nameOk,
       email: !emailOk,
       phone: !phoneOk,
       treatmentCategory: !treatmentCategoryOk,
+      turnstile: !turnstileOk,
     });
-    if (!nameOk || !emailOk || !phoneOk || !treatmentCategoryOk) return;
+    if (!nameOk || !emailOk || !phoneOk || !treatmentCategoryOk || !turnstileOk) return;
 
     const message =
       `Hello KarePort Team,\n\n` +
@@ -71,18 +109,23 @@ export default function EnquiryForm() {
     setWhatsappHref(waUrl);
     setSubmitted(true);
 
-    // Best-effort: admin + user confirmation emails run server-side. The
-    // client has already moved on to the confirmation screen and WhatsApp
-    // above, whether or not this succeeds.
+    // Admin + user confirmation emails run server-side. The client has
+    // already moved on to the confirmation screen and WhatsApp above; if this
+    // fails, the confirmation screen tells them to send the WhatsApp message
+    // so the enquiry isn't silently lost.
     try {
       const res = await fetch('/api/enquiry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, turnstileToken }),
       });
-      if (!res.ok) console.error('Enquiry notification rejected:', res.status, await res.text());
+      if (!res.ok) {
+        console.error('Enquiry notification rejected:', res.status, await res.text());
+        setDeliveryFailed(true);
+      }
     } catch (err) {
       console.error('Enquiry notification request failed:', err);
+      setDeliveryFailed(true);
     }
   }
 
@@ -107,6 +150,13 @@ export default function EnquiryForm() {
           clinical coordinator will review your records and will contact you within 48 hours.
         </p>
         <p className="mt-4 text-sm text-[#3B4A3F]">— Team KarePort</p>
+
+        {deliveryFailed && (
+          <p className="mt-4 rounded-sm border border-[#9A3B2A] p-3 text-sm text-[#9A3B2A]">
+            We couldn&apos;t deliver your enquiry by email. Please send the WhatsApp message below so
+            our team receives your details.
+          </p>
+        )}
 
         <a
           href={whatsappHref}
@@ -170,7 +220,11 @@ export default function EnquiryForm() {
           placeholder="e.g. +971 50 123 4567"
           className={inputClass(errors.phone)}
         />
-        {errors.phone && <p className="mt-1.5 text-sm text-[#9A3B2A]">Please enter a valid phone number.</p>}
+        {errors.phone && (
+          <p className="mt-1.5 text-sm text-[#9A3B2A]">
+            Please enter a valid phone number. Outside India, start with + and your country code, e.g. +971.
+          </p>
+        )}
       </div>
 
       <div className="mb-5">
@@ -212,6 +266,36 @@ export default function EnquiryForm() {
           className={inputClass(false)}
         />
       </div>
+
+      {/* Honeypot: off-screen and skipped by keyboard and screen readers. */}
+      <div aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
+        <label htmlFor={HONEYPOT_FIELD}>Leave this field empty</label>
+        <input
+          id={HONEYPOT_FIELD}
+          name={HONEYPOT_FIELD}
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          value={values[HONEYPOT_FIELD]}
+          onChange={handleChange}
+        />
+      </div>
+
+      {TURNSTILE_SITE_KEY && (
+        <div className="mb-5">
+          <Script
+            src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+            strategy="afterInteractive"
+            onReady={renderTurnstile}
+          />
+          <div ref={turnstileRef} />
+          {errors.turnstile && (
+            <p className="mt-1.5 text-sm text-[#9A3B2A]">
+              Verifying you&apos;re not a bot. Please wait a moment and try again.
+            </p>
+          )}
+        </div>
+      )}
 
       <button
         type="submit"

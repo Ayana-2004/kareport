@@ -1,5 +1,6 @@
 import { Resend } from 'resend';
-import { TREATMENT_CATEGORIES } from '../../../lib/enquiry';
+import { TREATMENT_CATEGORIES, HONEYPOT_FIELD, isValidEmail } from '../../../lib/enquiry';
+import { isValidPhone } from '../../../lib/phone';
 
 // Placeholder-friendly by design: every provider credential below is optional.
 // If a credential is missing, that channel is skipped and the request still
@@ -13,12 +14,34 @@ function matchCategory(v) {
   return TREATMENT_CATEGORIES.find((c) => c.toLowerCase() === lower);
 }
 
-function isValidEmail(v) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+// Cloudflare Turnstile server-side check. Optional like the other providers:
+// without both keys the check is skipped (and logged), so the form keeps
+// working until keys are configured. Both are required because the form only
+// renders the widget (and so only sends a token) when the public site key was
+// present at build time; enforcing on the secret alone would reject every
+// real enquiry.
+async function verifyTurnstile(token, ip) {
+  if (!process.env.TURNSTILE_SECRET_KEY || !process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY) {
+    console.error('Turnstile keys are not both set; bot verification skipped.');
+    return true;
+  }
+  if (!token) return false;
+  try {
+    const form = new URLSearchParams({ secret: process.env.TURNSTILE_SECRET_KEY, response: token });
+    if (ip) form.set('remoteip', ip);
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: form,
+    });
+    const data = await res.json();
+    if (!data.success) console.error('Turnstile verification failed:', data['error-codes']);
+    return data.success === true;
+  } catch (err) {
+    console.error('Turnstile verification request failed:', err);
+    return false;
+  }
 }
-function isValidPhone(v) {
-  return /^[0-9+()\-\s]{7,}$/.test(v);
-}
+
 function escapeHtml(v) {
   return String(v)
     .replace(/&/g, '&amp;')
@@ -34,6 +57,18 @@ export async function POST(request) {
     body = await request.json();
   } catch {
     return Response.json({ ok: false, error: 'Invalid request body.' }, { status: 400 });
+  }
+
+  // Honeypot filled in: a bot. Answer like a success so it doesn't adapt,
+  // but send nothing.
+  if (String(body[HONEYPOT_FIELD] || '').trim()) {
+    console.error('Enquiry dropped: honeypot field filled.');
+    return Response.json({ ok: true, emailSent: false, whatsappSent: false });
+  }
+
+  const ip = (request.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+  if (!(await verifyTurnstile(String(body.turnstileToken || ''), ip))) {
+    return Response.json({ ok: false, error: 'Bot verification failed.' }, { status: 400 });
   }
 
   const fullName = String(body.fullName || '').trim();
